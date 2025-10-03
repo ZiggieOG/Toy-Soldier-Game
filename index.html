@@ -15,6 +15,11 @@
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             font-family: 'Arial', sans-serif;
             overflow: hidden;
+            transition: background 2s ease;
+        }
+
+        body.night {
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
         }
 
         .game-container {
@@ -36,14 +41,20 @@
         .score {
             color: #fff;
             font-size: 1.5em;
-            margin-bottom: 20px;
+            margin-bottom: 10px;
             font-weight: bold;
+        }
+
+        .powerups {
+            color: #ffd700;
+            font-size: 1em;
+            margin-bottom: 10px;
+            min-height: 24px;
         }
 
         canvas {
             border: 4px solid rgba(255, 255, 255, 0.3);
             border-radius: 10px;
-            background: linear-gradient(to bottom, #87CEEB 0%, #98D8E8 50%, #90EE90 50%, #7FCD7F 100%);
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
             display: block;
             margin: 0 auto;
@@ -97,9 +108,10 @@
 <body>
     <div class="game-container">
         <h1>🪖 Toy Soldier Jump! 🪖</h1>
-        <div class="score">Score: <span id="score">0</span></div>
+        <div class="score">Score: <span id="score">0</span> | Time: <span id="timeOfDay">Day</span></div>
+        <div class="powerups" id="powerups"></div>
         <canvas id="gameCanvas" width="600" height="400"></canvas>
-        <div class="instructions">Press SPACE or Click to Jump!</div>
+        <div class="instructions">SPACE/Click: Jump | Double Jump Available!</div>
         <div class="game-over" id="gameOver">Game Over!</div>
         <button id="restartBtn" style="display: none;">Play Again</button>
     </div>
@@ -108,12 +120,17 @@
         const canvas = document.getElementById('gameCanvas');
         const ctx = canvas.getContext('2d');
         const scoreElement = document.getElementById('score');
+        const timeOfDayElement = document.getElementById('timeOfDay');
+        const powerupsElement = document.getElementById('powerups');
         const gameOverElement = document.getElementById('gameOver');
         const restartBtn = document.getElementById('restartBtn');
 
         let score = 0;
         let gameRunning = true;
         let gameSpeed = 3;
+        let frameCount = 0;
+        let isNight = false;
+        let dayNightTimer = 0;
 
         // Soldier properties
         const soldier = {
@@ -124,7 +141,12 @@
             velocityY: 0,
             jumping: false,
             jumpPower: -12,
-            gravity: 0.5
+            gravity: 0.5,
+            doubleJumpAvailable: true,
+            hasDoubleJump: false,
+            hasSuperJump: false,
+            superJumpTimer: 0,
+            walkFrame: 0
         };
 
         // Ground level
@@ -135,8 +157,52 @@
         let obstacleTimer = 0;
         const obstacleInterval = 120;
 
-        // Draw soldier (toy soldier style)
+        // Powerups
+        let powerups = [];
+        let powerupTimer = 0;
+        const powerupInterval = 300;
+
+        // Powerup types
+        const POWERUP_TYPES = {
+            DOUBLE_JUMP: { color: '#00ffff', symbol: '2x', duration: 10000 },
+            SUPER_JUMP: { color: '#ff00ff', symbol: '↑↑', duration: 8000 }
+        };
+
+        // Get sky colors based on time of day
+        function getSkyColors() {
+            if (isNight) {
+                return {
+                    top: '#0f1729',
+                    mid: '#1a2332',
+                    ground1: '#2d4a3e',
+                    ground2: '#1f3b2f'
+                };
+            } else {
+                return {
+                    top: '#87CEEB',
+                    mid: '#98D8E8',
+                    ground1: '#90EE90',
+                    ground2: '#7FCD7F'
+                };
+            }
+        }
+
+        // Draw stars for night time
+        function drawStars() {
+            if (!isNight) return;
+            ctx.fillStyle = '#ffffff';
+            for (let i = 0; i < 50; i++) {
+                const x = (i * 73) % canvas.width;
+                const y = (i * 37) % (canvas.height / 2);
+                const size = (i % 3) + 1;
+                ctx.fillRect(x, y, size, size);
+            }
+        }
+
+        // Draw soldier with walk animation
         function drawSoldier() {
+            const legOffset = Math.sin(soldier.walkFrame * 0.3) * 3;
+            
             // Body (green uniform)
             ctx.fillStyle = '#2d5016';
             ctx.fillRect(soldier.x + 10, soldier.y + 25, 20, 25);
@@ -147,11 +213,16 @@
             ctx.arc(soldier.x + 20, soldier.y + 15, 10, 0, Math.PI * 2);
             ctx.fill();
             
-            // Helmet
+            // Helmet (glows if super jump active)
+            if (soldier.hasSuperJump) {
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = '#ff00ff';
+            }
             ctx.fillStyle = '#4a7023';
             ctx.beginPath();
             ctx.arc(soldier.x + 20, soldier.y + 12, 11, Math.PI, 0, true);
             ctx.fill();
+            ctx.shadowBlur = 0;
             
             // Eyes
             ctx.fillStyle = '#000';
@@ -163,18 +234,25 @@
             ctx.fillRect(soldier.x + 5, soldier.y + 30, 5, 15);
             ctx.fillRect(soldier.x + 30, soldier.y + 30, 5, 15);
             
-            // Legs
+            // Legs with animation
             ctx.fillStyle = '#1a3010';
-            ctx.fillRect(soldier.x + 12, soldier.y + 50, 6, 10);
-            ctx.fillRect(soldier.x + 22, soldier.y + 50, 6, 10);
+            ctx.fillRect(soldier.x + 12, soldier.y + 50 + legOffset, 6, 10);
+            ctx.fillRect(soldier.x + 22, soldier.y + 50 - legOffset, 6, 10);
             
             // Boots
             ctx.fillStyle = '#000';
-            ctx.fillRect(soldier.x + 10, soldier.y + 58, 8, 4);
-            ctx.fillRect(soldier.x + 22, soldier.y + 58, 8, 4);
+            ctx.fillRect(soldier.x + 10, soldier.y + 58 + legOffset, 8, 4);
+            ctx.fillRect(soldier.x + 22, soldier.y + 58 - legOffset, 8, 4);
+            
+            // Double jump indicator
+            if (soldier.hasDoubleJump && soldier.doubleJumpAvailable) {
+                ctx.fillStyle = '#00ffff';
+                ctx.font = 'bold 12px Arial';
+                ctx.fillText('2x', soldier.x + 15, soldier.y - 5);
+            }
         }
 
-        // Draw obstacle (crate)
+        // Draw obstacle (varied sizes)
         function drawObstacle(obs) {
             ctx.fillStyle = '#8B4513';
             ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
@@ -191,13 +269,41 @@
             ctx.stroke();
         }
 
+        // Draw powerup
+        function drawPowerup(pwrup) {
+            const type = POWERUP_TYPES[pwrup.type];
+            
+            // Floating animation
+            const floatY = pwrup.y + Math.sin(frameCount * 0.1) * 5;
+            
+            // Glow effect
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = type.color;
+            
+            // Circle
+            ctx.fillStyle = type.color;
+            ctx.beginPath();
+            ctx.arc(pwrup.x + 15, floatY + 15, 15, 0, Math.PI * 2);
+            ctx.fill();
+            
+            ctx.shadowBlur = 0;
+            
+            // Symbol
+            ctx.fillStyle = '#000';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(type.symbol, pwrup.x + 15, floatY + 22);
+            ctx.textAlign = 'left';
+        }
+
         // Draw ground
         function drawGround() {
-            ctx.fillStyle = '#7FCD7F';
+            const colors = getSkyColors();
+            ctx.fillStyle = colors.ground2;
             ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
             
             // Grass details
-            ctx.strokeStyle = '#5d9c5d';
+            ctx.strokeStyle = colors.ground1;
             ctx.lineWidth = 2;
             for (let i = 0; i < canvas.width; i += 20) {
                 ctx.beginPath();
@@ -210,14 +316,56 @@
         }
 
         function jump() {
-            if (!soldier.jumping && gameRunning) {
-                soldier.velocityY = soldier.jumpPower;
+            if (!gameRunning) return;
+            
+            if (!soldier.jumping) {
+                // First jump
+                const jumpPower = soldier.hasSuperJump ? -16 : -12;
+                soldier.velocityY = jumpPower;
                 soldier.jumping = true;
+            } else if (soldier.hasDoubleJump && soldier.doubleJumpAvailable) {
+                // Double jump
+                const jumpPower = soldier.hasSuperJump ? -16 : -12;
+                soldier.velocityY = jumpPower;
+                soldier.doubleJumpAvailable = false;
             }
+        }
+
+        function updatePowerups() {
+            // Update powerup timers
+            if (soldier.hasSuperJump) {
+                soldier.superJumpTimer--;
+                if (soldier.superJumpTimer <= 0) {
+                    soldier.hasSuperJump = false;
+                }
+            }
+        }
+
+        function displayActivePowerups() {
+            let text = '';
+            if (soldier.hasDoubleJump) {
+                text += '🔵 Double Jump | ';
+            }
+            if (soldier.hasSuperJump) {
+                text += '🟣 Super Jump (' + Math.ceil(soldier.superJumpTimer / 60) + 's)';
+            }
+            powerupsElement.textContent = text || 'Collect powerups!';
         }
 
         function update() {
             if (!gameRunning) return;
+
+            frameCount++;
+            soldier.walkFrame++;
+            
+            // Day/Night cycle (every 30 seconds = 1800 frames at 60fps)
+            dayNightTimer++;
+            if (dayNightTimer >= 1800) {
+                isNight = !isNight;
+                dayNightTimer = 0;
+                timeOfDayElement.textContent = isNight ? 'Night' : 'Day';
+                document.body.classList.toggle('night', isNight);
+            }
 
             // Update soldier
             soldier.velocityY += soldier.gravity;
@@ -228,18 +376,43 @@
                 soldier.y = groundY - soldier.height;
                 soldier.velocityY = 0;
                 soldier.jumping = false;
+                soldier.doubleJumpAvailable = true;
             }
 
-            // Create obstacles
+            // Create obstacles with varied sizes
             obstacleTimer++;
             if (obstacleTimer > obstacleInterval) {
+                const sizes = [
+                    { width: 30, height: 30 },
+                    { width: 40, height: 40 },
+                    { width: 50, height: 35 },
+                    { width: 35, height: 50 }
+                ];
+                const size = sizes[Math.floor(Math.random() * sizes.length)];
+                
                 obstacles.push({
                     x: canvas.width,
-                    y: groundY - 40,
-                    width: 40,
-                    height: 40
+                    y: groundY - size.height,
+                    width: size.width,
+                    height: size.height
                 });
                 obstacleTimer = 0;
+            }
+
+            // Create powerups
+            powerupTimer++;
+            if (powerupTimer > powerupInterval) {
+                const types = Object.keys(POWERUP_TYPES);
+                const type = types[Math.floor(Math.random() * types.length)];
+                
+                powerups.push({
+                    x: canvas.width,
+                    y: groundY - 120,
+                    width: 30,
+                    height: 30,
+                    type: type
+                });
+                powerupTimer = Math.floor(Math.random() * 100);
             }
 
             // Update obstacles
@@ -256,7 +429,7 @@
                     restartBtn.style.display = 'inline-block';
                 }
 
-                // Remove off-screen obstacles and increase score
+                // Remove off-screen obstacles
                 if (obstacles[i].x + obstacles[i].width < 0) {
                     obstacles.splice(i, 1);
                     score++;
@@ -264,20 +437,62 @@
                     
                     // Increase difficulty
                     if (score % 5 === 0) {
-                        gameSpeed += 0.3;
+                        gameSpeed += 0.2;
                     }
                 }
             }
+
+            // Update powerups
+            for (let i = powerups.length - 1; i >= 0; i--) {
+                powerups[i].x -= gameSpeed;
+
+                // Check collection
+                if (powerups[i].x < soldier.x + soldier.width &&
+                    powerups[i].x + powerups[i].width > soldier.x &&
+                    powerups[i].y < soldier.y + soldier.height &&
+                    powerups[i].y + powerups[i].height > soldier.y) {
+                    
+                    // Activate powerup
+                    if (powerups[i].type === 'DOUBLE_JUMP') {
+                        soldier.hasDoubleJump = true;
+                    } else if (powerups[i].type === 'SUPER_JUMP') {
+                        soldier.hasSuperJump = true;
+                        soldier.superJumpTimer = POWERUP_TYPES.SUPER_JUMP.duration / 16.67;
+                    }
+                    
+                    powerups.splice(i, 1);
+                }
+
+                // Remove off-screen powerups
+                if (powerups[i] && powerups[i].x + powerups[i].width < 0) {
+                    powerups.splice(i, 1);
+                }
+            }
+
+            updatePowerups();
+            displayActivePowerups();
         }
 
         function draw() {
-            // Clear canvas
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-            // Draw sky (already in CSS background)
+            const colors = getSkyColors();
+            
+            // Draw sky gradient
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, colors.top);
+            gradient.addColorStop(0.5, colors.mid);
+            gradient.addColorStop(0.5, colors.ground1);
+            gradient.addColorStop(1, colors.ground2);
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Draw stars if night
+            drawStars();
             
             // Draw ground
             drawGround();
+
+            // Draw powerups
+            powerups.forEach(pwrup => drawPowerup(pwrup));
 
             // Draw obstacles
             obstacles.forEach(obs => drawObstacle(obs));
@@ -296,10 +511,21 @@
             soldier.y = groundY - soldier.height;
             soldier.velocityY = 0;
             soldier.jumping = false;
+            soldier.doubleJumpAvailable = true;
+            soldier.hasDoubleJump = false;
+            soldier.hasSuperJump = false;
+            soldier.superJumpTimer = 0;
+            soldier.walkFrame = 0;
             obstacles = [];
+            powerups = [];
             score = 0;
             gameSpeed = 3;
+            frameCount = 0;
+            dayNightTimer = 0;
+            isNight = false;
             scoreElement.textContent = score;
+            timeOfDayElement.textContent = 'Day';
+            document.body.classList.remove('night');
             gameRunning = true;
             gameOverElement.style.display = 'none';
             restartBtn.style.display = 'none';
